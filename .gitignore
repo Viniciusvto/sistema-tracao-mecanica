@@ -1,0 +1,11 @@
+# Arquivos temporários CCW
+*.tmp
+*.bak
+*.log
+
+# Cache
+*.cache
+
+# Sistema
+.DS_Store
+Thumbs.db

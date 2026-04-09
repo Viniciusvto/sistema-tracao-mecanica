@@ -1,0 +1,130 @@
+PROGRAM Prog1
+(* ========================================================================
+   1. LEITURA, ESCALONAMENTO E POTÊNCIA
+   ======================================================================== *)
+Valor_Celula := ((ANY_TO_REAL(_IO_X1_AI_00) - 679.0) / (2387.0 - 679.0)) * (2.0 - 0.0) + 0.0;
+
+(* Reset de falhas e habilitação do motor *)
+MC_Reset_1(Stepper, _IO_EM_DI_13 AND (MC_ReadAxisError_1.ErrorID <> 0));
+MC_Power_1(Stepper, _IO_EM_DI_13, TRUE, TRUE);
+
+(* ========================================================================
+   2. MÁQUINA DE ESTADOS (HOMING + TRAÇÃO)
+   ======================================================================== *)
+CASE Step_Homing OF
+    0: (* REPOUSO: Aguarda Home (DI_09) ou Tração (DI_12) *)
+        IF MC_Power_1.Status AND _IO_EM_DI_09 THEN
+            ZERADO := FALSE;
+            Rompimento := FALSE;
+            CMD_STOP := FALSE;
+            CMD_VELOCITY := FALSE;
+            Step_Homing := 10;
+        ELSIF MC_Power_1.Status AND _IO_EM_DI_12 AND ZERADO THEN
+            Step_Homing := 50;
+        END_IF;
+
+    10: (* BUSCA HOME (RÁPIDO) *)
+        DIR_COMANDO := 0; (* Direção de subida/busca *)
+        CMD_VELOCITY := TRUE;
+        IF NOT _IO_EM_DI_03 THEN (* Bateu no sensor (NF) *)
+            CMD_VELOCITY := FALSE; (* Corta o comando para preparar a próxima borda *)
+            Step_Homing := 15;
+        END_IF;
+
+    15: (* GARANTE CANCELAMENTO DO MOVIMENTO ANTERIOR *)
+        IF NOT MC_MoveVelocity_1.Active THEN
+            CMD_STOP := TRUE; (* Freia o eixo *)
+            Step_Homing := 20;
+        END_IF;
+
+    20: (* AGUARDA PARADA TOTAL *)
+        IF MC_Stop_1.Done THEN
+            CMD_STOP := FALSE; (* Libera o eixo para o novo comando *)
+            Step_Homing := 21;
+        END_IF;
+
+    21: (* AJUSTE FINO: RECUO LENTO *)
+        (* Aguardamos o Stop e o Velocity ficarem em FALSE para garantir nova borda *)
+        IF NOT MC_Stop_1.Busy AND NOT MC_MoveVelocity_1.Busy THEN
+            DIR_COMANDO := 1;    (* Direção oposta para sair da chave *)
+            CMD_VELOCITY := TRUE; (* Nova borda de subida *)
+            Step_Homing := 22;
+        END_IF;
+
+    22: (* ESPERA SAIR DA CHAVE *)
+        IF _IO_EM_DI_03 THEN (* Sensor fechou = Motor desencostou *)
+            CMD_VELOCITY := FALSE;
+            Step_Homing := 23;
+        END_IF;
+
+    23: (* PARADA FINAL ANTES DE ZERAR *)
+        CMD_STOP := TRUE;
+        IF MC_Stop_1.Done THEN
+            CMD_STOP := FALSE;
+            Step_Homing := 30;
+        END_IF;
+
+    30: (* ZERAMENTO DE POSIÇÃO *)
+        IF NOT MC_Stop_1.Busy THEN
+            CMD_SET_POS := TRUE;
+            IF MC_SetPosition_1.Done THEN
+                CMD_SET_POS := FALSE;
+                ZERADO := TRUE;
+                Step_Homing := 0;
+            END_IF;
+        END_IF;
+
+    50: (* CICLO DE TRAÇÃO *)
+        CMD_VELOCITY := TRUE;
+        DIR_COMANDO := 1; (* Puxa para baixo *)
+        IF (Carga_Anterior - Valor_Celula) > Limiar THEN
+            Rompimento := TRUE;
+            CMD_VELOCITY := FALSE;
+            CMD_STOP := TRUE;
+            Step_Homing := 60;
+        END_IF;
+        Carga_Anterior := Valor_Celula;
+
+    60: (* FIM DO TESTE *)
+        IF NOT MC_Stop_1.Busy THEN
+            CMD_STOP := FALSE;
+            IF NOT _IO_EM_DI_12 THEN Step_Homing := 0; END_IF;
+        END_IF;
+END_CASE;
+
+(* ========================================================================
+   3. EXECUÇÃO DOS BLOCOS DE MOVIMENTO (MOTION CONTROL)
+   ======================================================================== *)
+
+MC_MoveVelocity_1(
+    AxisIn := Stepper,
+    Execute := CMD_VELOCITY,
+    Velocity := 5.0,        (* Ajuste conforme necessário *)
+    Acceleration := 50.0,   (* IMPORTANTE: Nunca deixe zero *)
+    Deceleration := 50.0,
+    Jerk := 0.0,
+    DirectionIn := DIR_COMANDO
+);
+
+MC_Stop_1(
+    AxisIn := Stepper,
+    Execute := CMD_STOP,
+    Deceleration := 100.0
+);
+
+MC_SetPosition_1(
+    AxisIn := Stepper,
+    Execute := CMD_SET_POS,
+    Position := 0.0
+);
+
+(* ========================================================================
+   4. DIAGNÓSTICO E SAÍDAS FÍSICAS
+   ======================================================================== *)
+MC_ReadAxisError_1(Stepper, TRUE);
+MC_ReadStatus_1(Stepper, TRUE);
+
+_IO_EM_DO_04 := MC_Power_1.Status;            (* Motor Ligado *)
+_IO_EM_DO_05 := ZERADO AND NOT CMD_VELOCITY;  (* Pronto/Zerado *)
+_IO_EM_DO_08 := Rompimento OR (MC_ReadAxisError_1.ErrorID <> 0); (* Alarme *)
+END_PROGRAM
